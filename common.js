@@ -5,12 +5,15 @@
   async function api(action, payload) {
     const url = API();
     if (!url || url.indexOf('http') !== 0) throw new Error('The site is not connected to its Google Sheet yet (config.js has no API URL).');
-    const res = await fetch(url, {
-      method: 'POST',
-      // text/plain keeps this a "simple" request, so Google Apps Script accepts it without a CORS preflight
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(Object.assign({ action: action }, payload || {}))
-    });
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        // text/plain keeps this a "simple" request, so Google Apps Script accepts it without a CORS preflight
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(Object.assign({ action: action }, payload || {}))
+      });
+    } catch (e) { throw new Error('Could not reach the server. Check your internet connection and try again.'); }
     if (!res.ok) throw new Error('Server error (' + res.status + ')');
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || 'Something went wrong');
@@ -46,7 +49,7 @@
     paper.items.forEach(it => {
       if (it.type === 'section') {
         if (cur.items.length || cur.intro) secs.push(cur);
-        cur = { title: it.title, help: it.help || '', items: [] };
+        cur = { title: it.title, help: it.help || '', items: [], item: it };
       } else {
         cur.items.push(it);
       }
@@ -56,6 +59,53 @@
   }
 
   function isAiSection(title) { return /AI\s*&\s*TOOLS/i.test(title || ''); }
+  function shortTitle(t) { return String(t || '').replace('Afflix Assessment – ', ''); }
 
-  window.AF = { api, esc, rich, $, $all, fmtDate, sectionsOf, isAiSection };
+  function toast(msg, kind) {
+    let box = $('.toasts');
+    if (!box) { box = document.createElement('div'); box.className = 'toasts'; document.body.appendChild(box); }
+    const t = document.createElement('div'); t.className = 'toast ' + (kind || ''); t.textContent = msg;
+    box.appendChild(t); setTimeout(() => t.remove(), 3200);
+  }
+
+  function modal(html, onMount) {
+    const bg = document.createElement('div'); bg.className = 'modal-bg';
+    bg.innerHTML = `<div class="modal stack" role="dialog" aria-modal="true">${html}</div>`;
+    document.body.appendChild(bg);
+    const close = () => bg.remove();
+    bg.addEventListener('click', e => { if (e.target === bg) close(); });
+    document.addEventListener('keydown', function k(e) { if (e.key === 'Escape') { close(); document.removeEventListener('keydown', k); } });
+    if (onMount) onMount(bg, close);
+    return close;
+  }
+
+  function confirmBox(title, text, okLabel, danger) {
+    return new Promise(resolve => {
+      modal(`<h2>${esc(title)}</h2><p class="muted" style="white-space:pre-line">${esc(text)}</p>
+        <div class="row" style="justify-content:flex-end"><button class="btn" data-x>Cancel</button>
+        <button class="btn ${danger ? 'dark' : 'primary'}" data-ok>${esc(okLabel || 'OK')}</button></div>`, (bg, close) => {
+        $('[data-x]', bg).onclick = () => { close(); resolve(false); };
+        $('[data-ok]', bg).onclick = () => { close(); resolve(true); };
+      });
+    });
+  }
+
+  // The full process, shown on the public home page and the admin home
+  const FUNNEL = [
+    { who: 'Admin', title: 'Pick the paper', text: 'Level 1 for freshers, Level 2 for APCs 2–3 months in, Level 3 for senior APCs and TLs, Ads Manager for the ads team.' },
+    { who: 'Admin', title: 'Review or edit it', text: 'Read the questions, change anything, or download the paper and answer key as PDF.' },
+    { who: 'Admin', title: 'Create test links', text: 'Paste names in the admin panel. Each person gets their own one-time link.' },
+    { who: 'Candidate', title: 'Take the timed test', text: 'Opens from the link, saves as they type, and submits itself when time runs out.' },
+    { who: 'System', title: 'Auto-scoring', text: 'Multiple-choice and sample-approval grids are scored on submit. Tab switches and pastes are recorded.' },
+    { who: 'Admin', title: 'Grade, override, rate', text: 'Score written answers against the key, override any score, set a final rating, export results.' }
+  ];
+
+  function funnelHtml() {
+    return `<div class="funnel">${FUNNEL.map((s, i) => `
+      <div class="step ${s.who === 'Candidate' ? 'accent' : ''}">
+        <span class="who badge ${s.who === 'Candidate' ? 'accent' : s.who === 'System' ? 'info' : ''}">${s.who}</span>
+        <div class="num">${i + 1}</div><h4>${esc(s.title)}</h4><p>${esc(s.text)}</p></div>`).join('')}</div>`;
+  }
+
+  window.AF = { api, esc, rich, $, $all, fmtDate, sectionsOf, isAiSection, shortTitle, toast, modal, confirmBox, FUNNEL, funnelHtml };
 })();
