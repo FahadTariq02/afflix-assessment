@@ -1,6 +1,6 @@
 /* Admin panel v2: overview, papers (PDF + editor), test links, submissions (grading, overrides, rating) */
 (function () {
-  const { api, esc, rich, $, $all, fmtDate, sectionsOf, shortTitle, toast, modal, confirmBox, funnelHtml } = window.AF;
+  const { api, esc, rich, $, $all, fmtDate, sectionsOf, shortTitle, toast, modal, confirmBox, funnelHtml, imageData, imagesHtml, hydrateImages } = window.AF;
   const app = $('#app');
   const RATINGS = ['Ready for next tier', 'Solid at current tier', 'Needs coaching', 'Not a fit'];
   const A = {
@@ -194,7 +194,11 @@
     const label = btn && btn.innerHTML; if (btn) { btn.disabled = true; btn.textContent = 'Preparing…'; }
     try {
       await loadJsPDF();
-      const doc = buildPdf(p, withKey);
+      const ids = [...new Set(p.items.flatMap(it => (it.images || []).map(im => im.id)))];
+      const pics = {}; let missing = 0;
+      await Promise.all(ids.map(id => imageData(id).then(src => { pics[id] = src; }, () => { missing++; })));
+      const doc = buildPdf(p, withKey, pics);
+      if (missing) toast(`${missing} picture${missing > 1 ? 's' : ''} could not load and ${missing > 1 ? 'were' : 'was'} left out of the PDF.`, 'bad');
       const name = shortTitle(p.title).replace(/[^\w\s.-]/g, '').replace(/\s+/g, ' ').trim();
       doc.save(`Afflix ${name} - ${withKey ? 'Answer key' : 'Question paper'}.pdf`);
       toast('PDF downloaded', 'ok');
@@ -202,7 +206,8 @@
     finally { if (btn) { btn.disabled = false; btn.innerHTML = label; } }
   }
 
-  function buildPdf(p, withKey) {
+  function buildPdf(p, withKey, pics) {
+    pics = pics || {};
     const doc = new window.jspdf.jsPDF({ unit: 'pt', format: 'a4' });
     const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 50, CW = W - 2 * M;
     let y = M;
@@ -220,6 +225,21 @@
         doc.text(l, M + indent + (o.pad ? 9 : 0), y + size * 0.95); y += lh;
       });
       y += o.gap === undefined ? 4 : o.gap;
+    }
+    function pictures(list, indent) {
+      (list || []).forEach(im => {
+        const src = pics[im.id]; if (!src) return;
+        let props; try { props = doc.getImageProperties(src); } catch (e) { return; }
+        const maxW = CW - indent, maxH = 300;
+        const sc = Math.min(maxW / props.width, maxH / props.height, 1);
+        const w = props.width * sc, h = props.height * sc;
+        ensure(h + 8);
+        const fmt = /^data:image\/png/.test(src) ? 'PNG' : 'JPEG';
+        try { doc.addImage(src, fmt, M + indent, y, w, h, im.id, 'FAST'); } catch (e) { return; }
+        doc.setDrawColor(222, 226, 232); doc.setLineWidth(0.5); doc.rect(M + indent, y, w, h);
+        y += h + 4;
+        if (im.caption) text(im.caption, { size: 8.5, style: 'italic', color: [110, 116, 130], indent, gap: 4 }); else y += 4;
+      });
     }
     const rule = () => { ensure(10); doc.setDrawColor(222, 226, 232); doc.setLineWidth(0.6); doc.line(M, y, W - M, y); y += 10; };
 
@@ -241,12 +261,13 @@
       text(sec.title, { size: 13, style: 'bold', gap: 3 });
       if (sec.help) text(sec.help, { size: 9, color: [70, 76, 90], fill: [246, 247, 249], pad: true, gap: 8 });
       sec.items.forEach(it => {
-        if (it.type === 'text') { text(it.title + (it.help ? '\n' + it.help : ''), { size: 9, color: [24, 73, 169], fill: [239, 248, 255], pad: true, gap: 8 }); return; }
+        if (it.type === 'text') { text(it.title + (it.help ? '\n' + it.help : ''), { size: 9, color: [24, 73, 169], fill: [239, 248, 255], pad: true, gap: 8 }); pictures(it.images, 0); return; }
         n++;
         ensure(40);
         const pts = it.points ? `  (${it.points} pt${it.points > 1 ? 's' : ''})` : '';
         text(`Q${n}. ${it.title}${pts}`, { size: 10.5, style: 'bold', gap: 3 });
         if (it.help && it.type !== 'grid') text(it.help, { size: 9, color: [70, 76, 90], indent: 14, bar: [208, 213, 221], pad: true, gap: 5 });
+        pictures(it.images, 14);
         if (it.type === 'mcq') {
           (it.choices || []).forEach((c, i) => {
             const right = withKey && it.correct === i;
@@ -345,6 +366,7 @@
           <span class="q-num">${it.type === 'text' ? 'i' : 'Q' + qn}</span>
           <span class="ed-title">${esc(it.title || '(untitled)')}</span>
           <span class="badge">${esc(TYPES[it.type] || it.type)}</span>
+          ${(it.images || []).length ? `<span class="badge" title="Pictures attached">▣ ${it.images.length}</span>` : ''}
           ${scorable(it) ? `<span class="badge ${isAuto(it) ? 'info' : ''}">${it.points} pts</span>` : ''}
           <span class="row" style="gap:.2rem;flex-wrap:nowrap">
             <button class="btn sm ghost" data-act="q-up" title="Move up" ${qi === 0 ? 'disabled' : ''}>↑</button>
@@ -400,12 +422,25 @@
       <button class="btn block" data-act="add-sec">+ Add section</button>`;
     window.scrollTo(0, scroll);
     bindEditor(v);
+    hydrateImages(v);
   }
 
   function qFields(it) {
     const f = (label, html, hint) => `<label class="field"><span>${label}</span>${html}${hint ? `<small>${hint}</small>` : ''}</label>`;
     let h = f('Question', `<textarea data-f="title" style="min-height:60px">${esc(it.title)}</textarea>`);
     h += f(it.type === 'text' ? 'Text' : 'Context / details (optional)', `<textarea data-f="help" style="min-height:${it.help ? 140 : 60}px">${esc(it.help || '')}</textarea>`, 'Shown under the question. Links to tiktok.com/@handle become clickable.');
+    const imgs = it.images || [];
+    h += `<div class="field"><span>Pictures (optional)</span>
+      <div class="img-edit">${imgs.map((im, i) => `<div class="img-edit-item">
+          <button type="button" class="qimg-frame" data-zoom="${esc(im.id)}" aria-label="Open picture full size"><img data-img="${esc(im.id)}" alt=""></button>
+          <input type="text" data-imgcap="${i}" value="${esc(im.caption || '')}" placeholder="Caption (optional)" aria-label="Picture caption">
+          <div class="row" style="gap:.2rem;flex-wrap:nowrap">
+            <button class="btn sm ghost" data-act="img-up" data-i="${i}" title="Move earlier" ${i === 0 ? 'disabled' : ''}>←</button>
+            <button class="btn sm ghost" data-act="img-down" data-i="${i}" title="Move later" ${i === imgs.length - 1 ? 'disabled' : ''}>→</button>
+            <span class="spacer"></span><button class="btn sm ghost" data-act="img-del" data-i="${i}">Remove</button></div></div>`).join('')}
+        <label class="img-drop" data-drop tabindex="0"><input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple data-imgfile>
+          <b>+ Add picture</b><span>Click to choose, drop a file here, or paste a screenshot (Ctrl+V)</span></label></div>
+      <small>Shown under the question for candidates and in the PDF. Big pictures are resized automatically. Use screenshots with names blurred or removed.</small></div>`;
     if (it.type !== 'text') {
       h += `<div class="row">
         ${['mcq', 'para', 'grid'].includes(it.type) ? `<label class="field" style="width:130px"><span>Points</span><input type="number" min="0" max="100" step="0.5" data-f="points" value="${esc(it.points || 0)}"></label>` : ''}
@@ -462,12 +497,14 @@
       else if (t.dataset.f === 'help' || t.dataset.f === 'key') it[t.dataset.f] = t.value;
       else if (t.dataset.f === 'points') { it.points = Number(t.value || 0); }
       else if (t.dataset.choice !== undefined) it.choices[+t.dataset.choice] = t.value;
+      else if (t.dataset.imgcap !== undefined) it.images[+t.dataset.imgcap].caption = t.value;
       else return;
       markDirty();
     };
     v.onchange = e => {
       const t = e.target; const qEl = t.closest('.ed-q'); if (!qEl) return;
       const it = findQ(qEl.dataset.qid).it;
+      if (t.dataset.imgfile !== undefined) { const files = [...t.files]; t.value = ''; return addPictures(it, files, t.closest('[data-drop]')); }
       if (t.dataset.f === 'required') it.required = t.checked;
       else if (t.dataset.correct !== undefined) it.correct = +t.dataset.correct;
       else if (t.dataset.exp !== undefined) { it.answers = it.answers || []; it.answers[+t.dataset.exp] = t.value; }
@@ -506,6 +543,8 @@
         else if (act === 'q-dup') { const c = JSON.parse(JSON.stringify(it)); c.id = newId(ed.paper); c.title = it.title + ' (copy)'; list.splice(i + 1, 0, c); ed.open.add(c.id); }
         else if (act === 'q-del') { if (!(await confirmBox('Delete this question?', it.title.slice(0, 160), 'Delete question', true))) return; list.splice(i, 1); }
         else if (act === 'ch-add') { it.choices.push('New option'); }
+        else if (act === 'img-up' || act === 'img-down') { const k = +b.dataset.i, j = act === 'img-up' ? k - 1 : k + 1; [it.images[k], it.images[j]] = [it.images[j], it.images[k]]; }
+        else if (act === 'img-del') { it.images.splice(+b.dataset.i, 1); if (!it.images.length) delete it.images; }
         else if (act === 'ch-del') { const k = +b.dataset.i; it.choices.splice(k, 1); if (it.correct === k) delete it.correct; else if (it.correct > k) it.correct--; }
         else return;
         markDirty(); return renderEditor();
@@ -527,6 +566,63 @@
         markDirty(); return renderEditor();
       }
     };
+    v.ondragover = e => { const z = e.target.closest('[data-drop]'); if (!z) return; e.preventDefault(); z.classList.add('over'); };
+    v.ondragleave = e => { const z = e.target.closest('[data-drop]'); if (z) z.classList.remove('over'); };
+    v.ondrop = e => {
+      const z = e.target.closest('[data-drop]'); if (!z) return; e.preventDefault(); z.classList.remove('over');
+      const qEl = z.closest('.ed-q'); addPictures(findQ(qEl.dataset.qid).it, [...e.dataTransfer.files], z);
+    };
+    v.onpaste = e => {
+      const qEl = e.target.closest && e.target.closest('.ed-q.open'); if (!qEl) return;
+      const files = [...(e.clipboardData ? e.clipboardData.files : [])].filter(f => /^image\//.test(f.type));
+      if (!files.length) return;
+      e.preventDefault();
+      addPictures(findQ(qEl.dataset.qid).it, files, $('[data-drop]', qEl));
+    };
+  }
+
+  /* ---------- pictures: shrink in the browser, store in the Sheet ---------- */
+  function shrinkImage(file) {
+    return new Promise((resolve, reject) => {
+      if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) return reject(new Error(`"${file.name}" is not a PNG, JPG, GIF or WebP picture.`));
+      if (file.size > 25 * 1024 * 1024) return reject(new Error(`"${file.name}" is larger than 25 MB.`));
+      const url = URL.createObjectURL(file); const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        const max = 1600, sc = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+        const w = Math.max(1, Math.round(img.naturalWidth * sc)), h = Math.max(1, Math.round(img.naturalHeight * sc));
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        const g = c.getContext('2d');
+        const png = c.toDataURL && (g.drawImage(img, 0, 0, w, h), c.toDataURL('image/png'));
+        g.globalCompositeOperation = 'destination-over'; g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
+        let q = 0.86, jpg = c.toDataURL('image/jpeg', q);
+        while (jpg.length > 1400000 && q > 0.45) { q -= 0.12; jpg = c.toDataURL('image/jpeg', q); }
+        // screenshots with flat colours stay sharper as PNG when that is not much bigger
+        const dataUrl = file.type === 'image/png' && png.length < 1400000 && png.length < jpg.length * 1.6 ? png : jpg;
+        resolve({ dataUrl, width: w, height: h });
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error(`"${file.name}" could not be opened as a picture.`)); };
+      img.src = url;
+    });
+  }
+  async function addPictures(it, files, zone) {
+    files = files.filter(Boolean); if (!files.length) return;
+    const label = zone && zone.querySelector('b');
+    if (zone) zone.classList.add('busy');
+    let done = 0;
+    for (const f of files) {
+      if (label) label.textContent = `Uploading ${done + 1} of ${files.length}…`;
+      try {
+        const pic = await shrinkImage(f);
+        const r = await call('admin.uploadImage', pic);
+        (it.images = it.images || []).push({ id: r.id, caption: '', width: pic.width, height: pic.height });
+        done++;
+      } catch (e) {
+        toast(/Unknown action/i.test(e.message) ? 'Update the backend to the latest version to add pictures.' : e.message, 'bad');
+      }
+    }
+    if (done) { markDirty(); if (A.ed) renderEditor(); toast(`${done} picture${done > 1 ? 's' : ''} added. Save a new version to publish.`, 'ok'); }
+    else if (zone) { zone.classList.remove('busy'); if (label) label.textContent = '+ Add picture'; }
   }
 
   function edProblems(ed) {
@@ -755,6 +851,7 @@
         </div>` : '';
       return `<div class="q" id="gq-${esc(it.id)}"><div class="q-head"><div class="q-num">Q${n}</div><div style="flex:1;min-width:0">
         <div class="q-title">${esc(it.title)}</div>
+        ${imagesHtml(it.images, true)}
         ${it.help && it.type !== 'grid' ? `<details><summary>Question details</summary><div class="q-help">${rich(it.help)}</div></details>` : ''}
         ${ansHtml}${keyHtml}${grade}</div></div></div>`;
     };
@@ -791,6 +888,7 @@
         <button class="btn primary" id="saveG2">Save grades</button>
         ${next ? `<button class="btn" id="saveNext">Save & next →</button>` : ''}</div>`;
 
+    hydrateImages(v);
     const itemOf = id => paper.items.find(x => x.id === id);
     const recompute = () => {
       let total = 0, auto = 0, written = 0, missing = 0, ov = 0;

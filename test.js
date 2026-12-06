@@ -1,6 +1,6 @@
 /* Public home page + candidate test */
 (function () {
-  const { api, esc, rich, $, $all, sectionsOf, isAiSection, shortTitle, funnelHtml, toast, modal } = window.AF;
+  const { api, esc, rich, $, $all, sectionsOf, isAiSection, shortTitle, funnelHtml, toast, modal, imagesHtml, hydrateImages } = window.AF;
   const app = $('#app');
   const S = { code: '', paper: null, sections: [], cur: 0, answers: {}, pastes: {}, tabSwitches: 0,
               startedAt: null, offset: 0, timerId: null, submitting: false, candidate: {} };
@@ -183,6 +183,7 @@
         ${S.cur < S.sections.length - 1 ? '<button class="btn primary" id="next">Next section →</button>' : '<button class="btn primary" id="finish">Review & submit</button>'}
       </div>`;
     bindItems(main, ai);
+    hydrateImages(main);
     $('#prev') && $('#prev').addEventListener('click', () => go(-1));
     $('#next') && $('#next').addEventListener('click', () => go(1));
     $('#finish') && $('#finish').addEventListener('click', confirmSubmit);
@@ -192,7 +193,7 @@
 
   function renderItem(it, num) {
     const a = S.answers[it.id];
-    if (it.type === 'text') return `<div class="q"><div class="alert info" style="white-space:pre-wrap"><b>${esc(it.title)}</b>\n${esc(it.help || '')}</div></div>`;
+    if (it.type === 'text') return `<div class="q"><div class="alert info" style="white-space:pre-wrap"><b>${esc(it.title)}</b>\n${esc(it.help || '')}</div>${imagesHtml(it.images)}</div>`;
     const pts = it.points ? `<span class="q-meta">${it.points} point${it.points > 1 ? 's' : ''}</span>` : '';
     const help = it.help ? `<div class="q-help">${rich(it.help)}</div>` : '';
     const has = v => v !== undefined && v !== '' && v !== null;
@@ -218,7 +219,7 @@
     }
     return `<div class="q ${answered(it) ? 'answered' : ''}" id="q-${it.id}">
       <div class="q-head"><div class="q-num">Q${num}</div><div style="flex:1"><div class="q-title">${esc(it.title)}</div>${pts}</div></div>
-      <div class="q-body">${help}${body}</div></div>`;
+      <div class="q-body">${help}${imagesHtml(it.images)}${body}</div></div>`;
   }
 
   let saveTimer = null;

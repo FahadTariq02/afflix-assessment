@@ -90,6 +90,31 @@
     });
   }
 
+  // ---- pictures attached to questions (stored in the Google Sheet, fetched by id) ----
+  const imgCache = {};
+  function imageData(id) {
+    if (!imgCache[id]) imgCache[id] = api('image', { id: id }).then(r => r.dataUrl).catch(e => { delete imgCache[id]; throw e; });
+    return imgCache[id];
+  }
+  function imagesHtml(images, small) {
+    if (!Array.isArray(images) || !images.length) return '';
+    return `<div class="qimgs ${small ? 'small' : ''} ${images.length === 1 ? 'one' : ''}">${images.map(im => `<figure class="qimg">
+      <button type="button" class="qimg-frame" data-zoom="${esc(im.id)}" aria-label="Open picture full size"><img data-img="${esc(im.id)}" alt="${esc(im.caption || 'Picture for this question')}"></button>
+      ${im.caption ? `<figcaption>${esc(im.caption)}</figcaption>` : ''}</figure>`).join('')}</div>`;
+  }
+  function hydrateImages(root) {
+    $all('img[data-img]:not([src])', root).forEach(img => {
+      const fr = img.closest('.qimg-frame'); if (fr) fr.classList.add('loading');
+      imageData(img.dataset.img).then(src => { img.src = src; if (fr) fr.classList.remove('loading'); },
+        () => { if (fr) { fr.classList.remove('loading'); fr.classList.add('broken'); } });
+    });
+    $all('[data-zoom]', root).forEach(b => b.onclick = () => imageData(b.dataset.zoom).then(src => {
+      modal(`<img src="${src}" alt="" style="display:block;width:100%;height:auto;border-radius:8px">
+        <div class="row" style="justify-content:flex-end"><button class="btn" data-x>Close</button></div>`,
+        (bg, close) => { bg.querySelector('.modal').style.maxWidth = 'min(1100px, 96vw)'; $('[data-x]', bg).onclick = close; });
+    }).catch(() => toast('That picture could not load.', 'bad')));
+  }
+
   // The full process, shown on the public home page and the admin home
   const FUNNEL = [
     { who: 'Admin', title: 'Pick the paper', text: 'Level 1 for freshers, Level 2 for APCs 2–3 months in, Level 3 for senior APCs and TLs, Ads Manager for the ads team.' },
@@ -107,5 +132,5 @@
         <div class="num">${i + 1}</div><h4>${esc(s.title)}</h4><p>${esc(s.text)}</p></div>`).join('')}</div>`;
   }
 
-  window.AF = { api, esc, rich, $, $all, fmtDate, sectionsOf, isAiSection, shortTitle, toast, modal, confirmBox, FUNNEL, funnelHtml };
+  window.AF = { api, esc, rich, $, $all, fmtDate, sectionsOf, isAiSection, shortTitle, toast, modal, confirmBox, FUNNEL, funnelHtml, imageData, imagesHtml, hydrateImages };
 })();
